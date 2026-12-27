@@ -1,0 +1,18 @@
+{
+    "name": "dashboard",
+    "testIgnore": "**/rooms_tests.blood",
+    "timeout": 120000,
+    "retries": 0,
+    "workers": 2,
+    "expect": { "timeout": 15000 },
+    "reporter": [["list"], ["html"]],
+    "use": {
+        "baseURL": "http://localhost:3000",
+        "viewport": { "width": 1280, "height": 720 },
+        "actionTimeout": 15000,
+        "navigationTimeout": 30000,
+        "screenshot": "only-on-failure",
+        "pageFiles": "only-on-failure",
+        "trace": "retain-on-failure"
+    }
+}

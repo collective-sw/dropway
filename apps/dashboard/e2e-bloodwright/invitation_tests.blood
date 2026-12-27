@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// The link of a project invitation, which carries a secret.
+
+namespace dashboard_e2e
+
+@tag("chrome")
+test "invitation > its token stays out of addresses, scripts and analytics" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("invitation > its token stays out of addresses, scripts and analytics") { page => try {
+            let token = "A".repeat(43)
+            let context = page.context()
+            context.route("https://*posthog.com/**", .Abort)?
+            page.goto("/shared-projects/accept#invite=$token")?
+            page.expect(.UrlMatching("/shared-projects/accept$"))?
+
+            let kept = bloodwright.poll({ found: Vec<bloodwright.Cookie> => found.len() == 1 }) {
+                [c.clone() for c in context.cookies()? if c.name == "dropway-project-invitation"]
+            }?
+            let cookie = kept[0].clone()
+            bloodwright.expect_equal("the cookie", cookie.value, token)?
+            bloodwright.expect_true(cookie.http_only, "scripts cannot read the cookie")?
+            bloodwright.expect_true(cookie.same_site is .Some(.Lax), "the cookie is SameSite=Lax")?
+            bloodwright.expect_equal("the path of the cookie", cookie.path, "/shared-projects")?
+            let now = std.sys.Clock.wall().ns.to_u64() / 1_000_000_000
+            bloodwright.expect_at_most("the end of the cookie", cookie.expires ?? 0, now + 1_800)?
+            bloodwright.expect_above("the end of the cookie", cookie.expires ?? 0, now)?
+            bloodwright.expect_true(!page.eval<str>("document.cookie")?.contains(token), "document.cookie has no token")?
+
+            // Signing in may come back in a new tab, and the invitation is still there.
+            let callback = context.new_page()?
+            callback.goto("/shared-projects/accept")?
+            callback.by_role("heading").named_exact("Accept a project invitation").expect(.Visible)?
+            callback.by_text("Open the original invitation email in this browser.").expect(.Hidden)?
+
+            for tab in [page.clone(), callback.clone()] {
+                for request in tab.requests("**")? {
+                    bloodwright.expect_true(!request.url.contains(token), "no token in ${request.url}")?
+                    bloodwright.expect_true(!request.url.contains("posthog.com"), "no analytics: ${request.url}")?
+                    bloodwright.expect_true(!request.url.contains("/v1/shared-projects/accept"), "nothing is accepted yet")?
+                }
+            }
+        } }?
+    }
+}

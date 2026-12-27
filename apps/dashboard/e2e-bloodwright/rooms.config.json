@@ -1,0 +1,26 @@
+{
+    "name": "rooms",
+    "testMatch": "**/rooms_tests.blood",
+    "timeout": 60000,
+    "retries": 0,
+    "workers": 2,
+    "expect": { "timeout": 15000 },
+    "reporter": [["list"], ["html", { "outputFolder": "bloodwright-report-rooms" }]],
+    "outputDir": "test-results-rooms",
+    "use": {
+        "baseURL": "http://localhost:3100",
+        "viewport": { "width": 1280, "height": 720 },
+        "actionTimeout": 15000,
+        "navigationTimeout": 60000,
+        "screenshot": "only-on-failure",
+        "pageFiles": "only-on-failure",
+        "trace": "retain-on-failure"
+    },
+    "webServer": {
+        "command": "pnpm exec next dev -p 3100",
+        "cwd": "..",
+        "url": "http://localhost:3100/dev/rooms-preview",
+        "timeout": 120000,
+        "reuseExistingServer": true
+    }
+}

@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// The TypeScript SDK against the live API, with nothing but an API key.
+
+namespace dashboard_e2e
+
+@derive(std.Json)
+struct NewKey { name: str }
+
+@derive(std.Json)
+struct MadeKey { key: str }
+
+/// What sdk-deploy.mjs prints.
+@derive(std.Json)
+struct Deployed { published: bool, liveUrl: str, versionId: str, filesUploaded: u64, currentVersionId: str }
+
+@tag("chrome")
+test "sdk > a directory goes live with an API key" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("sdk > a directory goes live with an API key") { page => try {
+            // An organization of its own: files that another site of the same one has are not uploaded again.
+            let id = unique()?
+            sign_up(page, "bw-sdk-$id@example.com", "SDK $id")?
+            let headers = api_headers(page)?
+            let body = bloodwright.ApiBody.json(NewKey { name: "sdk-$id" })
+            let answer = page.request().post("$API/v1/api-keys", headers: headers, body: body)?
+            answer.expect_ok()?
+            let key = answer.json<MadeKey>()?.key
+            bloodwright.expect_true(key.starts_with("dw_live_"), "the key begins with dw_live_")?
+
+            let run = std.sys.command("/usr/bin/env")
+            run.args = ["node", "sdk-deploy.mjs", "bw-sdk-$id", EXAMPLE]
+            run.env = .Some(["PATH=${std.sys.Env.var("PATH") ?? ""}", "DROPWAY_API=$API", "DROPWAY_API_KEY=$key"])
+            let result = bloodwright.must("node starts", try std.sys.Process.run_status(run))?
+            bloodwright.expect_true(result.stdout.starts_with("{"), "the SDK deploys: ${result.stderr}")?
+            let deployed = try { std.json.decode<Deployed>(result.stdout)? } catch { _ => fail bloodwright.Error.Decode { detail: result.stdout.clone() } }
+
+            bloodwright.expect_true(deployed.published, "the deploy is published")?
+            bloodwright.expect_contains("the live address", deployed.liveUrl, "--bw-sdk-$id.")?
+            bloodwright.expect_equal("the files", deployed.filesUploaded, 2)?
+            bloodwright.expect_true(!deployed.versionId.is_empty(), "the deploy has a version")?
+            bloodwright.expect_equal("the live version", deployed.currentVersionId, deployed.versionId)?
+        } }?
+    }
+}

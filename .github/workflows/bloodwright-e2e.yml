@@ -1,0 +1,147 @@
+# SPDX-License-Identifier: FSL-1.1-Apache-2.0
+#
+# Browser tests of the full stack with Bloodwright (apps/dashboard/e2e-bloodwright),
+# next to the Playwright specs that ci.yml runs. It boots the compose stack
+# (dashboard + Go API + content server + Postgres + MinIO), then drives it with
+# headless Chrome. The project room tests use development-only preview pages, so they
+# run against a `next dev` that the test runner starts.
+#
+# Blood, Bloodwright and Chrome are pinned. To move to a newer Bloodwright, change
+# its tag in package.blood, run `blood pkg lock`, and change the version and the
+# checksum below. Its README names the Blood and Chrome versions that go with it.
+
+name: bloodwright-e2e
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "apps/dashboard/**"
+      - "packages/**"
+      - "services/**"
+      - "internal/**"
+      - "db/**"
+      - "deploy/**"
+      - "examples/synthwave-sunset/**"
+      - "go.mod"
+      - "go.sum"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/bloodwright-e2e.yml"
+
+concurrency:
+  group: bloodwright-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Bloodwright · full stack and rooms
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BLOODWRIGHT_VERSION: 0.1.0
+      BLOODWRIGHT_SHA256: 581bf33a3e1a61fe4cf424a4e93a49f4bacc86769dfc23641694d704bfb4e38f
+      CHROME_VERSION: 159.0.8154.6
+      CHROME_SHA256: 77a6442fd3c8acd3bef9e1067fc26f5ef464277d22f0e8cb58dc3e4077a3e458
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: prepare env (safe local-dev defaults)
+        run: cp deploy/.env.example deploy/.env
+
+      - name: boot the stack
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+
+      - name: run Better Auth migration (owns the identity schema)
+        # @latest for the reason that ci.yml gives: the CLI versions separately from the lib.
+        run: |
+          for i in $(seq 1 30); do
+            if docker compose -f deploy/docker-compose.yml --env-file deploy/.env exec -T dashboard \
+                 pnpm dlx @better-auth/cli@latest migrate --yes; then
+              echo "better-auth migrate ok"; exit 0
+            fi
+            echo "retry better-auth migrate ($i)"; sleep 5
+          done
+          echo "better-auth migrate failed"; exit 1
+
+      - name: wait for the dashboard
+        run: |
+          for _attempt in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/auth/ok || true)
+            [ "$code" = "200" ] && { echo "dashboard ready"; exit 0; }
+            sleep 3
+          done
+          echo "dashboard never became ready"; exit 1
+
+      - name: enable corepack (pnpm)
+        run: corepack enable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: pnpm
+
+      - name: install workspace deps
+        run: pnpm install --frozen-lockfile
+
+      # sdk_tests.blood deploys with the built SDK, and the dashboard imports it.
+      - name: build @dropway/sdk
+        run: pnpm --filter @dropway/sdk build
+
+      # Installs the version that package.blood pins, and caches it with the packages.
+      - name: install Blood
+        uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af # v0.0.23
+        with:
+          working-directory: apps/dashboard/e2e-bloodwright
+
+      - name: install the Bloodwright test runner
+        run: |
+          archive="$RUNNER_TEMP/bloodwright.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/collective-sw/bloodwright/releases/download/v$BLOODWRIGHT_VERSION/bloodwright-$BLOODWRIGHT_VERSION-linux-x64.tar.gz"
+          echo "$BLOODWRIGHT_SHA256  $archive" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/bloodwright-$BLOODWRIGHT_VERSION-linux-x64/bin" >> "$GITHUB_PATH"
+
+      - name: install headless Chrome
+        run: |
+          archive="$RUNNER_TEMP/chrome.zip"
+          curl -fsSL --retry 3 -o "$archive" "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_VERSION/linux64/chrome-headless-shell-linux64.zip"
+          echo "$CHROME_SHA256  $archive" | sha256sum -c -
+          unzip -q "$archive" -d "$RUNNER_TEMP"
+          echo "BLOODWRIGHT_CHROME=$RUNNER_TEMP/chrome-headless-shell-linux64/chrome-headless-shell" >> "$GITHUB_ENV"
+          # Bloodwright keeps Chrome's sandbox on, and Ubuntu blocks the namespaces it is built from.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - name: fetch the Blood packages
+        id: packages
+        working-directory: apps/dashboard/e2e-bloodwright
+        run: blood pkg fetch
+
+      - name: test the stack
+        working-directory: apps/dashboard/e2e-bloodwright
+        run: bloodwright-test --retries 1 --forbid-only
+
+      - name: test the project rooms
+        if: ${{ !cancelled() && steps.packages.outcome == 'success' }}
+        working-directory: apps/dashboard/e2e-bloodwright
+        run: bloodwright-test -c rooms.config.json --retries 1 --forbid-only
+
+      - name: stack logs on failure
+        if: failure()
+        run: docker compose -f deploy/docker-compose.yml --env-file deploy/.env logs --tail 200
+
+      # Holds only throwaway accounts of this run's own stack.
+      - name: upload the Bloodwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bloodwright-report
+          path: |
+            apps/dashboard/e2e-bloodwright/bloodwright-report*/
+            apps/dashboard/e2e-bloodwright/test-results*/
+          if-no-files-found: ignore
+          retention-days: 7

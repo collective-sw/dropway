@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// Signing up, signing in and being signed out.
+
+namespace dashboard_e2e
+
+@tag("chrome")
+test "auth > signing up needs consent to the terms" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("auth > signing up needs consent to the terms") { page => try {
+            page.goto("/sign-up")?
+            let submit = page.by_role("button").named_exact("Sign up with email")
+            submit.expect(.Disabled)?
+            page.locator("#agree-terms").check()?
+            submit.expect(.Enabled)?
+
+            // The form checks the fields itself, before it asks the server.
+            page.by_label_exact("Email").fill("not-an-email")?
+            page.by_label_exact("Password").fill("short")?
+            submit.click()?
+            page.by_text("Please enter your name.").expect(.Visible)?
+            page.by_text("Enter a valid email address.").expect(.Visible)?
+            page.by_text("Use at least 8 characters.").expect(.Visible)?
+            page.expect(.Url("/sign-up"))?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "auth > a signed out visitor is sent to sign in" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("auth > a signed out visitor is sent to sign in") { page => try {
+            page.goto("/dashboard")?
+            page.expect(.UrlContains("/sign-in"))?
+            page.by_role("button").named_exact("Sign in with email").expect(.Visible)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "auth > a wrong password is refused and the right one opens the dashboard" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("auth > a wrong password is refused and the right one opens the dashboard") { page => try {
+            // This page has none of the owner's cookies, so it is a returning user on a new machine.
+            page.goto("/sign-in")?
+            page.by_label_exact("Email").fill(owner()?.email)?
+            page.by_label_exact("Password").fill("not-the-password")?
+            page.by_role("button").named_exact("Sign in with email").click()?
+            page.locator("form ~ [role=alert]").expect(.Visible)?
+            page.expect(.UrlContains("/sign-in"))?
+
+            page.by_label_exact("Password").fill(PASSWORD)?
+            submit_auth(page, "Sign in with email", "/dashboard")?
+            // The session got its organization back, so the API lists the sites.
+            page.by_role("heading").named_exact("Sites").expect(.Visible)?
+            page.by_role("button").named("New site").first().expect(.Visible)?
+            page.by_text("The API returned").expect(.Hidden)?
+            page.by_text("Start the API").expect(.Hidden)?
+        } }?
+    }
+}

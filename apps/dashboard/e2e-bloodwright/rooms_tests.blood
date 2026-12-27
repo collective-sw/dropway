@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// Project rooms, on the previews under /dev that have made up data and exist only in `next dev`. These tests
+// have a config of their own, rooms.config.json, which starts that server.
+
+namespace dashboard_e2e
+
+/// The document inside the preview of a site.
+const REVIEW: str = "iframe[title='Immutable static review']"
+
+const LAUNCH: str = "/dev/rooms-preview?room=project-launch&site=site-launch"
+
+/// Opens the launch site of the launch room, on its canvas.
+fn open_canvas(page: bloodwright.Page) needs { bloodwright.Browser } fails { bloodwright.Error } {
+    page.goto(LAUNCH)?
+    page.by_role("button").named_exact("Canvas").click()?
+}
+
+fn button(page: bloodwright.Page, name: str) -> bloodwright.Locator { page.by_role("button").named_exact(name) }
+
+fn combobox(page: bloodwright.Page, name: str) -> bloodwright.Locator { page.by_role("combobox").named_exact(name) }
+
+fn phone() -> bloodwright.ContextOptions {
+    bloodwright.ContextOptions { viewport: .Some(bloodwright.Viewport { width: 390, height: 844 }), has_touch: true }
+}
+
+// ---- Finding the way through rooms ----
+
+@tag("chrome")
+test "rooms > browse rooms and what they hold, and go back" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > browse rooms and what they hold, and go back") { page => try {
+            page.goto("/dev/rooms-preview")?
+            page.by_role("heading").named_exact("Rooms").expect(.Visible)?
+            page.locator("iframe").expect(.Count(0))?
+            button(page, "Open room Studio launch").click()?
+            page.expect(.UrlMatching("room=project-launch$"))?
+            button(page, "Open image Summer campaign.png").expect(.Visible)?
+            button(page, "Open site studio-launch").expect(.Visible)?
+            page.locator("iframe").expect(.Count(0))?
+
+            button(page, "Cards view").click()?
+            button(page, "Cards view").expect(.AttrIs("aria-pressed", "true"))?
+            page.by_role("textbox").named("Search room contents").fill("summer")?
+            button(page, "Open site studio-launch").expect(.Count(0))?
+            button(page, "Open image Summer campaign.png").click()?
+            combobox(page, "Site or image").expect(.Text("Summer campaign.png"))?
+            page.locator("iframe").expect(.Visible)?
+
+            page.go_back()?
+            button(page, "Open site studio-launch").expect(.Visible)?
+            button(page, "Open room Brand refresh").click()?
+            button(page, "Open site brand-guidelines").expect(.Visible)?
+            button(page, "Open image Summer campaign.png").expect(.Count(0))?
+            button(page, "All rooms").click()?
+            page.expect(.UrlMatching("/dev/rooms-preview$"))?
+            button(page, "Open site brand-guidelines").expect(.Count(0))?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > a phone shows the list or a room, and nothing sticks out" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a phone shows the list or a room, and nothing sticks out", context: phone()) { page => try {
+            page.goto("/dev/rooms-preview")?
+            button(page, "Open room Studio launch").click()?
+            button(page, "Open site studio-launch").expect(.Visible)?
+            page.by_role("region").named("Room list").expect(.Hidden)?
+            button(page, "All rooms").click()?
+            button(page, "Open room Brand refresh").expect(.Visible)?
+            bloodwright.expect_at_most("the width of the page", page.eval<u64>("document.documentElement.scrollWidth")?, 390)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > an address without a room leads back to the list" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > an address without a room leads back to the list") { page => try {
+            page.goto("/dev/rooms-preview")?
+            button(page, "New room").click()?
+            page.by_role("region").named_exact("Create project").expect(.Visible)?
+            page.expect(.UrlContains("view=create"))?
+            button(page, "Cancel").click()?
+            button(page, "Open room Studio launch").click()?
+            button(page, "Open site studio-launch").click()?
+            page.locator("iframe").expect(.Visible)?
+            // The header of the app links to /rooms without a query. The preview is outside of the app, so the
+            // test makes the same move itself.
+            page.run("window.history.pushState(null, '', '/dev/rooms-preview')")?
+            page.by_role("heading").named_exact("Rooms").expect(.Visible)?
+            page.locator("iframe").expect(.Count(0))?
+        } }?
+    }
+}
+
+// ---- The controls of a room ----
+
+@tag("chrome")
+test "rooms > the pickers work with the mouse and the keyboard" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > the pickers work with the mouse and the keyboard") { page => try {
+            open_canvas(page)?
+            let list = page.by_role("listbox")
+            let site = combobox(page, "Site or image")
+            site.click()?
+            list.expect(.Visible)?
+            page.by_role("option").named_exact("brand-guidelines").click()?
+            site.expect(.Text("brand-guidelines"))?
+            list.expect(.Count(0))?
+            site.press("s")?
+            site.press("Enter")?
+            site.expect(.Text("Summer campaign.png"))?
+            site.click()?
+            site.press("Home")?
+            site.press("Enter")?
+            site.expect(.Text("studio-launch"))?
+
+            let revision = combobox(page, "Viewing version")
+            revision.press("ArrowDown")?
+            revision.press("End")?
+            revision.press("Enter")?
+            revision.expect(.Text("Revision 1"))?
+
+            let filter = combobox(page, "Comment version filter")
+            filter.click()?
+            page.by_role("option").named_exact("Viewing version").click()?
+            filter.expect(.Text("Viewing version"))?
+            filter.click()?
+            filter.press("Escape")?
+            filter.expect(.Focused)?
+            list.expect(.Count(0))?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > a picker fits on a phone and answers a finger" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a picker fits on a phone and answers a finger", context: phone()) { page => try {
+            page.goto(LAUNCH)?
+            let site = combobox(page, "Site or image")
+            site.tap()?
+            let list = page.by_role("listbox").bounding_box()?
+            bloodwright.expect_at_least("the left edge", list.x, 0.0)?
+            bloodwright.expect_at_most("the right edge", list.x + list.width, 390.0)?
+            page.by_role("option").named_exact("Summer campaign.png").tap()?
+            site.expect(.Text("Summer campaign.png"))?
+        } }?
+    }
+}
+
+// ---- Comments ----
+
+@tag("chrome")
+test "rooms > a comment and a reply are posted and leave their boxes empty" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a comment and a reply are posted and leave their boxes empty") { page => try {
+            open_canvas(page)?
+            let composer = page.by_role("textbox").named_exact("Comment on this page")
+            composer.fill("Please update the introduction")?
+            button(page, "Send comment").click()?
+            composer.expect(.Value(""))?
+            page.by_text_exact("Please update the introduction").first().expect(.Visible)?
+
+            let reply = page.by_role("textbox").named_matching("^Reply to ").first()
+            reply.fill("The new introduction looks good")?
+            reply.locator_xpath("ancestor::form[1]").by_role("button").named_exact("Send reply").click()?
+            reply.expect(.Value(""))?
+            page.by_text_exact("The new introduction looks good").expect(.Visible)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > a draft stays with its page" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a draft stays with its page") { page => try {
+            open_canvas(page)?
+            let composer = page.by_role("textbox").named("Comment on this page")
+            let path = page.by_role("textbox").named("Page path")
+            composer.fill("Home page feedback")?
+            // Typing a path opens nothing yet.
+            path.fill("/about.html")?
+            composer.expect(.Value("Home page feedback"))?
+            path.press("Enter")?
+            composer.expect(.Value(""))?
+            path.fill("/")?
+            button(page, "Go").click()?
+            composer.expect(.Value("Home page feedback"))?
+            composer.press("Control+Enter")?
+            composer.expect(.Value(""))?
+            page.by_text_exact("Home page feedback").expect(.Visible)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > a resolved comment moves to the resolved ones" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a resolved comment moves to the resolved ones") { page => try {
+            open_canvas(page)?
+            let card = page.locator("#thread-thread-copy")
+            let resolve = card.by_role("button").named_exact("Resolve comment")
+            resolve.click()?
+            card.expect(.Count(0))?
+            button(page, "Open comments").expect(.AttrIs("aria-pressed", "true"))?
+            button(page, "Resolved comments").click()?
+            card.expect(.Visible)?
+            resolve.expect(.Count(0))?
+            page.by_text_exact("Version sign-off").expect(.Count(0))?
+            page.by_text_exact("Site-wide comment history").expect(.Count(0))?
+            button(page, "Open comments").click()?
+            card.expect(.Count(0))?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > a link to a resolved comment shows its version, and resolving a pin closes its card" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a link to a resolved comment shows its version, and resolving a pin closes its card") { page => try {
+            page.goto("/dev/rooms-preview?room=project-launch#thread-thread-old")?
+            button(page, "Resolved comments").expect(.AttrIs("aria-pressed", "true"))?
+            page.locator("#thread-thread-old").expect(.Visible)?
+            combobox(page, "Viewing version").expect(.Text("Revision 1"))?
+
+            page.goto("/dev/rooms-preview?room=project-launch&site=image-campaign")?
+            page.frame_locator(REVIEW).by_role("button").named_matching("^Open comment 1:").click()?
+            let card = page.by_role("dialog").named("Comment thread")
+            card.expect(.Visible)?
+            card.by_role("button").named_exact("Resolve comment").click()?
+            card.expect(.Count(0))?
+            page.locator("#thread-thread-image").expect(.Count(0))?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "rooms > a phone shows both versions of a proposal before it is accepted" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > a phone shows both versions of a proposal before it is accepted", context: phone()) { page => try {
+            page.goto("/dev/proposal-preview")?
+            let before = page.by_title("Before preview")
+            let after = page.by_title("After preview")
+            before.content_frame().by_text("The only ask is to say hello").expect(.Visible)?
+            after.content_frame().by_role("heading").named("A place to belong.").expect(.Visible)?
+            after.content_frame().by_text("The only ask is to say hello").expect(.Count(0))?
+            let first = before.bounding_box()?
+            let second = after.bounding_box()?
+            bloodwright.expect_at_least("the top of the second", second.y, first.y + first.height)?
+            bloodwright.expect_at_most("the right edge", second.x + second.width, 390.0)?
+            page.by_role("button").named("Accept change").expect(.Enabled)?
+        } }?
+    }
+}
+
+// ---- The real session, with a server that the test plays ----
+
+const EMPTY_DISCUSSION: str = r#"{"ok":true,"members":[],"threads":[],"candidates":[],"threadCursor":null,"candidateCursor":null}"#
+
+@tag("chrome")
+test "rooms > the preview does not wait for the discussion" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.page_test("rooms > the preview does not wait for the discussion") { page => try {
+            page.route("**/api/rooms/detail?*", .Json(r#"{"ok":true,"detail":{"members":[],"room":{"ID":"project-launch","OrgID":"demo-org","Name":"Studio launch","OwnerUserID":"demo-owner","Role":"owner","CreatedAt":"","UpdatedAt":"","Unread":0},"sites":[{"siteId":"site-launch","createdBy":"demo-owner"}]}}"#))?
+            page.route("**/api/rooms/revisions?*", .Json(r#"{"ok":true,"versions":[{"id":"version-3","number":3}]}"#))?
+            page.route_manual("**/api/rooms/discussion?*")?
+            // The first look at /about.html fails.
+            page.route("**/api/rooms/preview?*", .Json(snapshot("/")))?
+            page.route("**/api/rooms/preview?*about.html*", .Json(snapshot("/about.html")))?
+            page.route("**/api/rooms/preview?*about.htm*", .Fulfill { status: 503, content_type: "text/plain", body: "" }, times: .Some(1))?
+
+            page.goto("/dev/rooms-preview?session=1&room=project-launch&site=site-launch")?
+            let ready = page.frame_locator(REVIEW).by_role("heading").named("Preview is ready")
+            ready.expect(.Visible)?
+            page.wait_for_request("**/api/rooms/discussion?*")?
+            page.by_text_exact("Loading comments…").expect(.Visible)?
+
+            let path = page.by_role("textbox").named("Page path")
+            path.fill("/about.html")?
+            bloodwright.expect_equal("the pages asked for", pages_asked(page)?, ["/"])?
+            path.press("Enter")?
+            button(page, "Retry preview").click()?
+            ready.expect(.Visible)?
+            bloodwright.expect_equal("the pages asked for", pages_asked(page)?, ["/", "/about.html", "/about.html"])?
+
+            // Now the discussion comes, for each request that waits and for those after them.
+            let waiting = page.requests("**/api/rooms/discussion?*")?.len()
+            page.route("**/api/rooms/discussion?*", .Json(EMPTY_DISCUSSION))?
+            for _ in 0..waiting {
+                page.next_route()?.fulfill(bloodwright.Fulfillment { content_type: "application/json", body: std.bytes.of_str(EMPTY_DISCUSSION) })?
+            }
+            page.by_text_exact("Loading comments…").expect(.Count(0))?
+            page.by_text("No open comments.").expect(.Visible)?
+        } }?
+    }
+}
+
+fn snapshot(path: str) -> str {
+    let html = std.json.encode("<html data-review-snapshot=\"ready\"><body><main id=\"review-content\"><h1>Preview is ready</h1></main></body></html>")
+    "{\"ok\":true,\"snapshot\":{\"snapshotId\":\"ready\",\"siteId\":\"site-launch\",\"versionId\":\"version-3\",\"page\":\"$path\",\"contentHash\":\"hash-3\",\"renderer\":\"static-v1\",\"omittedAssets\":0,\"html\":$html}}"
+}
+
+/// The pages of the site that previews were asked for, in order.
+fn pages_asked(page: bloodwright.Page) -> Vec<str> needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let pages: Vec<str> = []
+    for r in page.requests("**/api/rooms/preview?*")? {
+        pages.push(if r.url.contains("about.html") { "/about.html" } else { "/" })
+    }
+    pages
+}
+
+const OTHER_DRAFT: str = "Keep this brand review draft"
+const FEEDBACK: str = "Publish the revised introduction"
+/// What the server says of the comment when it has it.
+const SAVED: str = r#"{"ID":"saved-thread","RoomID":"project-launch","SiteID":"site-launch","VersionID":"version-3","ContentHash":"hash-3","Page":"/","AnchorKind":"page","Anchor":{},"Status":"open","Replies":[{"ID":"saved-reply","AuthorID":"demo-owner","Body":"Publish the revised introduction","CreatedAt":""}]}"#
+
+/// Answers the server actions of the page. The one that saves the comment waits for the test.
+layer Actions: bloodwright.RouteHandler {
+    fn answer(request: bloodwright.Request) -> bloodwright.Reply {
+        if (request.post_data.clone() ?? "").contains(FEEDBACK) { return .Hold }
+        .Respond(action_answer(r#"{"ok":true,"items":[],"nextCursor":null,"unread":0}"#))
+    }
+}
+
+/// The answer of a Next server action that gives back a value and changes no route.
+fn action_answer(value: str) -> bloodwright.Fulfillment {
+    bloodwright.Fulfillment { content_type: "text/x-component", body: std.bytes.of_str("0:{\"a\":$value,\"f\":[]}\n") }
+}
+
+fn open_site(page: bloodwright.Page, room: str, site: str) needs { bloodwright.Browser } fails { bloodwright.Error } {
+    page.by_role("button").named("Browse room contents").click()?
+    page.by_role("button").named("Open room $room").click()?
+    page.by_role("button").named("Open site $site").click()?
+}
+
+@tag("chrome")
+test "rooms > a comment that is saved late clears its own draft and no other" {
+    provide { std.sys.Host, Actions, bloodwright.Wire.Usual, bloodwright.Browser.Live, bloodwright.Browser.Answering, bloodwright.Browser.InTest, bloodwright.Test.Live, bloodwright.Http.Live } {
+        bloodwright.page_test("rooms > a comment that is saved late clears its own draft and no other") { page => try {
+            page.route("**/api/rooms/detail?*project-launch*", .Json(r#"{"ok":true,"detail":{"members":[],"room":{"ID":"project-launch","Name":"Studio launch","Role":"owner","Unread":0},"sites":[{"siteId":"site-launch","createdBy":"demo-owner"}]}}"#))?
+            page.route("**/api/rooms/detail?*project-brand*", .Json(r#"{"ok":true,"detail":{"members":[],"room":{"ID":"project-brand","Name":"Brand refresh","Role":"owner","Unread":0},"sites":[{"siteId":"site-guide","createdBy":"demo-owner"}]}}"#))?
+            page.route("**/api/rooms/discussion?*", .Json(EMPTY_DISCUSSION))?
+            page.route("**/api/rooms/revisions?*", .Json(r#"{"ok":true,"versions":[]}"#))?
+            page.route("**/api/rooms/preview?*", .Json(r#"{"ok":false,"message":"Page comments available."}"#))?
+            page.route("POST **/dev/rooms-preview?*", .Ask)?
+
+            let composer = page.by_role("textbox").named("Comment on this page")
+            let send = button(page, "Send comment")
+            page.goto("/dev/rooms-preview?session=1&room=project-brand&site=site-guide")?
+            composer.fill(OTHER_DRAFT)?
+            open_site(page, "Studio launch", "studio-launch")?
+            composer.fill(FEEDBACK)?
+            send.click()?
+
+            // The reader is in the other room when the server answers.
+            let save = page.next_route()?
+            open_site(page, "Brand refresh", "brand-guidelines")?
+            composer.expect(.Value(OTHER_DRAFT))?
+            page.route("**/api/rooms/discussion?*project-launch*", .Json(EMPTY_DISCUSSION.replace("\"threads\":[]", "\"threads\":[$SAVED]")))?
+            save.fulfill(action_answer("{\"ok\":true,\"thread\":$SAVED}"))?
+
+            send.expect(.Enabled)?
+            composer.expect(.Value(OTHER_DRAFT))?
+            page.by_text("Page comment stored on the original version.").expect(.Count(0))?
+            page.by_text_exact(FEEDBACK).expect(.Count(0))?
+
+            open_site(page, "Studio launch", "studio-launch")?
+            page.by_role("region").named_exact("Comments").by_text_exact(FEEDBACK).expect(.Visible)?
+            composer.expect(.Value(""))?
+            send.expect(.Disabled)?
+            let saves = [r.url.clone() for r in page.requests("POST **/dev/rooms-preview?*")? if (r.post_data.clone() ?? "").contains(FEEDBACK)]
+            bloodwright.expect_equal("the saves", saves.len(), 1)?
+        } }?
+    }
+}

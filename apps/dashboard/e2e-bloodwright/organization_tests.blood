@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// What an owner does for the whole organization: API keys and invitations.
+
+namespace dashboard_e2e
+
+@tag("chrome")
+test "organization > an API key works until it is revoked" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("organization > an API key works until it is revoked") { => try {
+            let page = owner_page()?
+            let name = "ci-${unique()?}"
+            page.goto("/settings/api-keys")?
+            page.by_label("Create a key").fill(name)?
+            page.by_role("button").named_exact("Create key").click()?
+
+            // The secret is shown this once.
+            let dialog = page.by_role("dialog")
+            dialog.by_text("Copy your API key now").expect(.Visible)?
+            let key = dialog.locator("code").text()?
+            dialog.by_role("button").named_exact("Done").click()?
+            dialog.expect(.Hidden)?
+
+            let api = bloodwright.new_api_context(base_url: API, headers: [("Authorization", "Bearer $key")])?
+            api.get("/v1/sites")?.expect_ok()?
+
+            let row = page.by_role("listitem").filter_text(name)
+            row.by_role("button").named("Revoke").click()?
+            page.by_role("dialog").by_role("button").named_exact("Revoke key").click()?
+            row.by_text_exact("Revoked").expect(.Visible)?
+            bloodwright.expect_equal("the status with a revoked key", api.get("/v1/sites")?.status, 401)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "organization > an invitation is pending until it is cancelled" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("organization > an invitation is pending until it is cancelled") { => try {
+            let page = owner_page()?
+            let email = "bw-guest-${unique()?}@example.com"
+            page.goto("/members")?
+            page.locator("#invite-email").fill(email)?
+            page.by_label_exact("Role").click()?
+            page.by_role("option").named_exact("Admin").click()?
+            page.by_role("button").named_exact("Invite").click()?
+            page.by_text("Invitation sent to $email.").expect(.Visible)?
+
+            page.by_role("button").named("Cancel invitation to $email").click()?
+            page.wait_for_response("POST **/api/auth/organization/cancel-invitation")?
+            // Now and then the page goes on showing a cancelled invitation until it is loaded again, although
+            // the server has sent it the list without it. So the test looks at a page that is loaded anew.
+            page.reload()?
+            page.locator("#invite-email").expect(.Visible)?
+            page.by_text(email).expect(.Hidden)?
+        } }?
+    }
+}

@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+/// Browser tests of the dashboard and the sites it publishes, written with Bloodwright.
+/// README.md says how to run them.
+Package {
+    name: "dashboard_e2e"
+    toolchain: "0.0.23"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
+    deps: [
+        Dep { name: "bloodwright", source: .Git { url: "https://github.com/collective-sw/bloodwright.git", tag: "v0.1.0", path: "bloodwright" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["bloodwright", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["bloodwright", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["bloodwright", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["bloodwright", "tls"], caps: [.Fs] }
+    ]
+}
