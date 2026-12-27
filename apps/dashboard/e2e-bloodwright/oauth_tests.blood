@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// The OAuth 2.1 endpoints that MCP clients and the CLI sign in through: metadata, registration of a client,
+// and the scopes that the authorize step takes. They need no browser.
+//
+// Registration is limited to 5 an hour for one address, so the tests share two clients.
+
+namespace dashboard_e2e
+
+const REDIRECT: str = "http://localhost:9999/callback"
+/// Any S256 challenge will do, because no test goes on to the token step. This one is from RFC 7636.
+const CHALLENGE: str = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+/// A scope that the server does not know, as it stands in a query.
+const UNKNOWN: str = "urn:example:unsupported"
+
+@derive(std.Json)
+struct Metadata {
+    authorization_endpoint: str,
+    token_endpoint: str,
+    registration_endpoint: str,
+    code_challenge_methods_supported: Vec<str>,
+    scopes_supported: Vec<str>,
+}
+
+@derive(std.Json)
+struct Registration {
+    client_name: str,
+    redirect_uris: Vec<str>,
+    grant_types: Vec<str>,
+    response_types: Vec<str>,
+    token_endpoint_auth_method: str,
+    scope: str,
+}
+
+@derive(std.Json)
+struct Client { client_id: str, scope: Option<str> }
+
+/// A public client as an MCP app registers it, made once in a run for each scope.
+fn client(scope: str) -> Client
+    needs { bloodwright.Test, bloodwright.Http, std.sys.Fs } fails { bloodwright.Error }
+{
+    let made = bloodwright.once("a client for $scope", .Run) { => try {
+        let wanted = Registration {
+            client_name: "Bloodwright OAuth client",
+            redirect_uris: [REDIRECT],
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+            token_endpoint_auth_method: "none",
+            scope: scope.clone(),
+        }
+        let api = bloodwright.new_api_context(base_url: DASHBOARD)?
+        let answer = api.post("/api/auth/oauth2/register", body: bloodwright.ApiBody.json(wanted))?
+        answer.expect_ok()?
+        answer.text()?
+    } }?
+    try { std.json.decode<Client>(made)? } catch { _ => fail .Decode { detail: "the registered client" } }
+}
+
+/// Where the authorize step sends a visitor without a session: to the login page, or back to the client
+/// with an error.
+fn authorize(client_id: str, scope: str) -> str
+    needs { bloodwright.Browser, bloodwright.Http } fails { bloodwright.Error }
+{
+    let api = bloodwright.new_api_context(base_url: DASHBOARD)?
+    let query: Vec<(str, str)> = [
+        ("response_type", "code"),
+        ("client_id", client_id.clone()),
+        ("redirect_uri", REDIRECT),
+        ("scope", scope.clone()),
+        ("code_challenge", CHALLENGE),
+        ("code_challenge_method", "S256"),
+        ("state", "e2e-state"),
+    ]
+    let answer = api.get("/api/auth/oauth2/authorize", params: query, max_redirects: .Some(0))?
+    bloodwright.expect_true(answer.status >= 300 && answer.status < 400, "a redirect, and not ${answer.status}")?
+    answer.header_value("location") ?? ""
+}
+
+/// The client that asked for both scopes, and for one that does not exist.
+const BOTH: str = "mcp offline_access urn:example:unsupported"
+
+test "oauth > the metadata names the endpoints and the scopes of MCP" {
+    provide { bloodwright.ApiTest } {
+        bloodwright.run_test("oauth > the metadata names the endpoints and the scopes of MCP") { => try {
+            let api = bloodwright.new_api_context(base_url: DASHBOARD)?
+            let answer = api.get("/.well-known/oauth-authorization-server")?
+            answer.expect_ok()?
+            let meta = answer.json<Metadata>()?
+            bloodwright.expect_contains("authorize", meta.authorization_endpoint, "/oauth2/authorize")?
+            bloodwright.expect_contains("token", meta.token_endpoint, "/oauth2/token")?
+            // An MCP client that is given only a URL depends on this one.
+            bloodwright.expect_contains("register", meta.registration_endpoint, "/oauth2/register")?
+            bloodwright.expect_item("the challenge methods", meta.code_challenge_methods_supported, "S256")?
+            bloodwright.expect_item("the scopes", meta.scopes_supported, "mcp")?
+            bloodwright.expect_item("the scopes", meta.scopes_supported, "offline_access")?
+        } }?
+    }
+}
+
+test "oauth > registration drops a scope that it does not know" {
+    provide { bloodwright.ApiTest } {
+        bloodwright.run_test("oauth > registration drops a scope that it does not know") { => try {
+            let made = client(BOTH)?
+            bloodwright.expect_true(!made.client_id.is_empty(), "the client has an id")?
+            let scopes = [word.clone() for word in (made.scope ?? "").split(" ")]
+            bloodwright.expect_item("the scopes", scopes, "mcp")?
+            bloodwright.expect_item("the scopes", scopes, "offline_access")?
+            bloodwright.expect_true(!scopes.contains(UNKNOWN), "the unknown scope is gone")?
+        } }?
+    }
+}
+
+test "oauth > authorize takes the scopes that Claude asks for" {
+    provide { bloodwright.ApiTest } {
+        bloodwright.run_test("oauth > authorize takes the scopes that Claude asks for") { => try {
+            let target = authorize(client(BOTH)?.client_id, "mcp offline_access")?
+            bloodwright.expect_contains("the target", target, "/sign-in")?
+            bloodwright.expect_true(!target.contains("error=invalid_scope"), "no invalid_scope in $target")?
+            bloodwright.expect_true(!target.contains("$REDIRECT?error"), "no error for the client in $target")?
+        } }?
+    }
+}
+
+test "oauth > authorize drops a scope that it does not know" {
+    provide { bloodwright.ApiTest } {
+        bloodwright.run_test("oauth > authorize drops a scope that it does not know") { => try {
+            let target = authorize(client(BOTH)?.client_id, BOTH)?
+            bloodwright.expect_true(!target.contains("error=invalid_scope"), "no invalid_scope in $target")?
+        } }?
+    }
+}
+
+test "oauth > authorize refuses a scope that the client did not register" {
+    provide { bloodwright.ApiTest } {
+        bloodwright.run_test("oauth > authorize refuses a scope that the client did not register") { => try {
+            // The server knows offline_access, so it is not dropped, and this client never asked for it.
+            let target = authorize(client("mcp")?.client_id, "mcp offline_access")?
+            bloodwright.expect_contains("the target", target, "error=invalid_scope")?
+        } }?
+    }
+}

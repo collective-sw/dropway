@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// Deploying one file: a React component or a diagram, which the API builds, or a page, notes or a table.
+
+namespace dashboard_e2e
+
+const COMPONENT: str = r#"import { useState } from "react";
+import { Heart } from "lucide-react";
+
+export default function App() {
+  const [likes, setLikes] = useState(0);
+  return (
+    <main className="p-8">
+      <h1 className="text-3xl font-bold text-indigo-600">Hello from JSX</h1>
+      <button id="like" className="mt-4 inline-flex gap-2 rounded bg-rose-600 px-4 py-2 text-white" onClick={() => setLikes(likes + 1)}>
+        <Heart size={16} /> Likes: {likes}
+      </button>
+    </main>
+  );
+}
+"#
+
+const BROKEN: str = r#"import pad from "left-pad";
+export default () => <p>{pad("x", 3)}</p>;
+"#
+
+const SHADCN: str = r#"import { useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogDescription, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Badge } from "@/components/ui/badge";
+import _ from "lodash";
+
+export default function App() {
+  const [count, setCount] = useState(0);
+  return (
+    <Card className="m-8 max-w-md">
+      <CardHeader><CardTitle>Built with shadcn</CardTitle></CardHeader>
+      <CardContent className="flex gap-2">
+        <Button id="inc" onClick={() => setCount(count + 1)}>Clicked {count}</Button>
+        <Badge variant="secondary">{_.sum([1, 2, 3])}</Badge>
+        <Dialog>
+          <DialogTrigger asChild><Button variant="outline">Details</Button></DialogTrigger>
+          <DialogContent><DialogTitle>About</DialogTitle><DialogDescription>A dialog from radix-ui.</DialogDescription></DialogContent>
+        </Dialog>
+      </CardContent>
+    </Card>
+  );
+}
+"#
+
+/// Picks one file that exists only here in the file picker of a site.
+fn choose_file(page: bloodwright.Page, name: str, content: str) needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let file = bloodwright.FileData { name: name.clone(), mime_type: "text/plain", bytes: std.bytes.of_str(content) }
+    page.by_test_id("deploy-file-input").set_input_file_data([file])?
+}
+
+/// The page of a new site with one file on it, a visitor without a session, and the address to visit.
+struct Live { page: bloodwright.Page, visitor: bloodwright.Page, url: str }
+
+@derive(std.Json)
+struct Sharing { enabled: bool }
+
+@derive(std.Json)
+struct Access { mode: str }
+
+fn deploy_file(name: str, content: str) -> Live
+    needs { bloodwright.Browser, bloodwright.Test, bloodwright.Http, std.sys.Fs, std.sys.Random } fails { bloodwright.Error }
+{
+    let page = owner_page()?
+    let slug = "bw-file-${unique()?}"
+    create_site(page, slug)?
+    let site_id = page.url()?.split("/sites/")[1].clone()
+    choose_file(page, name, content)?
+    page.by_text("Deployed and live.").with_timeout(DEPLOY_MS).expect(.Visible)?
+    let url = page.locator("a[href*='--$slug.']").first().attr("href")? ?? ""
+
+    // A private site needs https, so this one becomes public. sites_tests.blood does so through the pages.
+    let headers = api_headers(page)?
+    let sharing = bloodwright.ApiBody.json(Sharing { enabled: true })
+    page.request().put("$API/v1/orgs/allow-external-sharing", headers: headers.clone(), body: sharing)?.expect_ok()?
+    let access = bloodwright.ApiBody.json(Access { mode: "public" })
+    page.request().put("$API/v1/sites/$site_id/access", headers: headers, body: access)?.expect_ok()?
+    Live { page, visitor: bloodwright.new_test_context()?.new_page()?, url }
+}
+
+fn expect_no_errors(page: bloodwright.Page) needs { bloodwright.Browser } fails { bloodwright.Error } {
+    let none: Vec<str> = []
+    let errors = [e.message.clone() for e in page.page_errors()?]
+    bloodwright.expect_equal("the errors of the page", errors, none)?
+}
+
+@tag("chrome")
+test "single file > a React component is built and works live" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("single file > a React component is built and works live", timeout_ms: .Some(180_000)) { => try {
+            let site = deploy_file("App.jsx", COMPONENT)?
+            let visitor = site.visitor.clone()
+            visitor.goto(site.url)?
+            let heading = visitor.by_role("heading").named("Hello from JSX")
+            heading.expect(.Visible)?
+            // Tailwind ran: text-3xl is 30px.
+            heading.expect(.Css("font-size", "30px"))?
+            visitor.locator("#like svg").expect(.Visible)?
+            visitor.locator("#like").click()?
+            visitor.locator("#like").click()?
+            visitor.locator("#like").expect(.ContainsText("Likes: 2"))?
+            expect_no_errors(visitor)?
+
+            // The source is kept next to the build, readable as text.
+            visitor.goto("${site.url}/App.jsx")?
+            let source = visitor.wait_for_response("**/App.jsx")?
+            bloodwright.expect_contains("its type", source.header_value("content-type")? ?? "", "text/plain")?
+            bloodwright.expect_equal("the source", source.text()?, COMPONENT)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "single file > a component that does not build shows why" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("single file > a component that does not build shows why") { => try {
+            let page = owner_page()?
+            create_site(page, "bw-broken-${unique()?}")?
+            choose_file(page, "Broken.jsx", BROKEN)?
+            page.by_text("Deploy failed").with_timeout(60_000).expect(.Visible)?
+            page.by_text_matching("Broken\\.jsx:1:\\d+: cannot import \"left-pad\"").expect(.Visible)?
+            page.by_text_exact("Not deployed").expect(.Visible)?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "single file > a component with shadcn/ui and lodash works live" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("single file > a component with shadcn/ui and lodash works live", timeout_ms: .Some(180_000)) { => try {
+            let site = deploy_file("Panel.tsx", SHADCN)?
+            let visitor = site.visitor.clone()
+            visitor.goto(site.url)?
+            visitor.by_text("Built with shadcn").expect(.Visible)?
+            // The --primary of the theme, near black, is the color of the button.
+            let button = visitor.locator("#inc")
+            button.expect(.Css("background-color", "oklch(0.205 0 0)"))?
+            button.click()?
+            button.expect(.Text("Clicked 1"))?
+            visitor.by_text_exact("6").expect(.Visible)?
+            visitor.by_role("button").named("Details").click()?
+            visitor.by_role("dialog").expect(.ContainsText("A dialog from radix-ui."))?
+            expect_no_errors(visitor)?
+        } }?
+    }
+}
+
+/// Puts another file on the site and waits until a visitor sees `shows`. Public HTML may be cached for a
+/// minute, so each look asks with a query of its own.
+fn redeploy(site: Live, name: str, content: str, shows: bloodwright.Locator)
+    needs { bloodwright.Browser, bloodwright.Test, std.sys.Random } fails { bloodwright.Error }
+{
+    bloodwright.step("deploy $name") {
+        site.page.by_role("button").named("Deploy again").click()?
+        choose_file(site.page, name, content)?
+        site.page.by_text("Deployed and live.").with_timeout(DEPLOY_MS).expect(.Visible)?
+        bloodwright.to_pass(timeout_ms: .Some(30_000)) { => try {
+            site.visitor.goto("${site.url}?v=${unique()?}")?
+            shows.clone().with_timeout(5_000).expect(.Visible)?
+        } }?
+    }?
+}
+
+@tag("chrome")
+test "single file > a page, notes, a table and a diagram each become the site" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("single file > a page, notes, a table and a diagram each become the site", timeout_ms: .Some(240_000)) { => try {
+            let site = deploy_file("report.html", "<!doctype html><title>Report</title><h1>Quarterly report</h1>")?
+            let visitor = site.visitor.clone()
+            visitor.goto(site.url)?
+            visitor.by_role("heading").named("Quarterly report").expect(.Visible)?
+
+            redeploy(site, "notes.md", "# Meeting notes\n\n- one\n- two\n", visitor.by_role("heading").named("Meeting notes"))?
+            redeploy(site, "people.csv", "name,city\nAda,London\nGrace,Arlington\n", visitor.by_role("columnheader").named("city"))?
+            visitor.by_role("cell").named("Grace").expect(.Visible)?
+
+            let drawing = visitor.locator("pre.mermaid svg")
+            redeploy(site, "flow.mmd", "graph TD\n  A[Plan] --> B{Ready?}\n  B -->|yes| C[Ship]\n", drawing)?
+            drawing.expect(.ContainsText("Ship"))?
+            expect_no_errors(visitor)?
+        } }?
+    }
+}

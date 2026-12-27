@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// What the tests share: an account, a site of their own, and the API.
+
+namespace dashboard_e2e
+
+const DASHBOARD: str = "http://localhost:3000"
+const API: str = "http://localhost:8080"
+const PASSWORD: str = "e2e-password-123"
+
+/// How long a step may take that waits for a new page of the dashboard, which asks the API several things.
+const PAGE_MS: u64 = 30_000
+/// How long a deploy may take: hash, prepare, upload, finalize and publish.
+const DEPLOY_MS: u64 = 90_000
+
+/// Digits that no other run has used, for emails and slugs. They are few, because the organization and the
+/// site together are one label of a host name, which holds 63 characters.
+fn unique() -> str needs { std.sys.Random } fails { bloodwright.Error } {
+    let bytes = try { std.sys.Random.bytes(4)? } catch { e => fail .Check { detail: "no random numbers: ${e.message()}" } }
+    let number: u64 = 0
+    for byte in bytes { number = number * 256 + byte.to_u64() }
+    "$number"
+}
+
+/// Presses the button of a sign-in or sign-up form until `path` opens. The stack keeps the rate limit of
+/// production, a few tries in ten seconds, so a test may have to wait for its turn.
+fn submit_auth(page: bloodwright.Page, button: str, path: str)
+    needs { bloodwright.Browser } fails { bloodwright.Error }
+{
+    let submit = page.by_role("button").named_exact(button)
+    submit.click()?
+    bloodwright.to_pass(timeout_ms: .Some(60_000), intervals_ms: [3_000]) { => try {
+        if page.by_text("Too many requests").is_visible()? { submit.click()? }
+        page.clone().with_timeout(5_000).wait_for_url(path)?
+    } }?
+}
+
+/// Makes an account through the pages, with an organization of its own, and ends on the dashboard.
+fn sign_up(page: bloodwright.Page, email: str, org: str)
+    needs { bloodwright.Browser, bloodwright.Test } fails { bloodwright.Error }
+{
+    bloodwright.step("sign up as $email") {
+        page.goto("/sign-up")?
+        page.by_label_exact("Name").fill("Bloodwright Tester")?
+        page.by_label_exact("Email").fill(email)?
+        page.by_label_exact("Password").fill(PASSWORD)?
+        page.locator("#agree-terms").check()?
+        submit_auth(page, "Sign up with email", "/onboarding")?
+        page.locator("#org-name").fill(org)?
+        page.by_role("button").named("Create organization").click()?
+        page.clone().with_timeout(PAGE_MS).wait_for_url("/dashboard")?
+    }?
+}
+
+/// The account that the tests of a run share. Each test makes sites of its own in it.
+@derive(std.Json)
+struct Owner { email: str, state: str }
+
+fn owner() -> Owner
+    needs { bloodwright.Browser, bloodwright.Test, std.sys.Fs, std.sys.Random } fails { bloodwright.Error }
+{
+    let made = bloodwright.once("the owner", .Run) { => try {
+        let id = unique()?
+        let context = bloodwright.new_test_context()?
+        let page = context.new_page()?
+        let email = "bw-owner-$id@example.com"
+        sign_up(page, email, "BW $id")?
+        let state = context.storage_state()?.to_json()
+        context.close()?
+        std.json.encode(Owner { email, state })
+    } }?
+    try { std.json.decode<Owner>(made)? } catch { _ => fail .Decode { detail: "the shared owner" } }
+}
+
+/// A page in a context of its own, signed in as the shared owner.
+fn owner_page() -> bloodwright.Page
+    needs { bloodwright.Browser, bloodwright.Test, std.sys.Fs, std.sys.Random } fails { bloodwright.Error }
+{
+    let state = bloodwright.read_storage_state(owner()?.state)?
+    bloodwright.new_test_context(storage_state: .Some(state))?.new_page()?
+}
+
+/// Makes a site through the dashboard and ends on its page.
+fn create_site(page: bloodwright.Page, slug: str)
+    needs { bloodwright.Browser, bloodwright.Test } fails { bloodwright.Error }
+{
+    bloodwright.step("create the site $slug") {
+        page.goto("/dashboard")?
+        page.by_role("button").named("New site").first().click()?
+        page.by_label_exact("Slug").fill(slug)?
+        page.by_role("button").named_exact("Create site").click()?
+        page.clone().with_timeout(PAGE_MS).expect(.UrlMatching("/sites/[0-9a-f-]+$"))?
+        page.by_role("heading").named_exact(slug).expect(.Visible)?
+    }?
+}
+
+/// The headers of the signed-in user for calls to the Go API.
+fn api_headers(page: bloodwright.Page) -> Vec<(str, str)>
+    needs { bloodwright.Browser, bloodwright.Http } fails { bloodwright.Error }
+{
+    let answer = page.request().get("$DASHBOARD/api/auth/token")?
+    answer.expect_ok()?
+    [("Authorization", "Bearer ${answer.json<Token>()?.token}")]
+}
+
+@derive(std.Json)
+struct Token { token: str }

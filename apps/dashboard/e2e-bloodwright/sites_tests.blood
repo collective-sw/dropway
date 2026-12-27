@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: FSL-1.1-Apache-2.0
+//
+// The life of a site: create, deploy, share, delete.
+
+namespace dashboard_e2e
+
+/// A flat example site, from the folder that the tests run in.
+const EXAMPLE: str = "../../../examples/synthwave-sunset"
+
+@tag("chrome")
+test "sites > a deployed folder is private until it is made public" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("sites > a deployed folder is private until it is made public", timeout_ms: .Some(240_000)) { => try {
+            let page = owner_page()?
+            let slug = "bw-live-${unique()?}"
+            create_site(page, slug)?
+            page.by_text_exact("Not deployed").expect(.Visible)?
+            let site_url = page.url()?
+
+            bloodwright.step("deploy the folder") {
+                page.by_test_id("deploy-folder-input").set_input_files([EXAMPLE])?
+                page.by_text("Deployed and live.").with_timeout(DEPLOY_MS).expect(.Visible)?
+                page.reload()?
+                page.by_text_exact("Live").expect(.Visible)?
+            }?
+            let live = page.locator("a[href*='--$slug.']").first().attr("href")? ?? ""
+            bloodwright.expect_contains("the live address", live, "--$slug.")?
+
+            // A visitor has no session of the dashboard.
+            let visitor = bloodwright.new_test_context()?.new_page()?
+            bloodwright.step("a visitor does not see the private site") {
+                visitor.goto(live)?
+                visitor.expect(.UrlContains("/sign-in"))?
+            }?
+
+            bloodwright.step("make the site public") {
+                page.goto("/settings")?
+                let sharing = page.by_role("switch").named("Allow sharing outside the organization")
+                sharing.set_checked(true)?
+                // The switch comes back checked when the API has saved it. Another test may have done so before.
+                sharing.expect(.Checked)?
+                page.goto("$site_url/settings")?
+                page.by_role("radio").named("Public").check(force: true)?
+                page.by_role("button").named_exact("Save access").click()?
+                page.by_text("Access updated.").expect(.Visible)?
+            }?
+
+            bloodwright.step("the visitor sees the site") {
+                bloodwright.to_pass(timeout_ms: .Some(PAGE_MS)) { => try {
+                    visitor.goto(live)?
+                    visitor.clone().with_timeout(1_000).expect(.Title("DROPWAY — Synthwave Sunset"))?
+                } }?
+            }?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "sites > deleting a site needs its slug" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("sites > deleting a site needs its slug") { => try {
+            let page = owner_page()?
+            let slug = "bw-gone-${unique()?}"
+            create_site(page, slug)?
+            let site_url = page.url()?
+
+            page.goto("$site_url/settings")?
+            page.by_role("button").named_exact("Delete site").click()?
+            let dialog = page.by_role("dialog")
+            let confirm = dialog.by_role("button").named_exact("Delete site")
+            confirm.expect(.Disabled)?
+            dialog.locator("#confirm-slug").fill("$slug-x")?
+            confirm.expect(.Disabled)?
+            dialog.locator("#confirm-slug").fill(slug)?
+            confirm.click()?
+
+            page.clone().with_timeout(PAGE_MS).wait_for_url("/dashboard")?
+            page.by_role("heading").named_exact("Sites").expect(.Visible)?
+            page.by_role("link").filter_text(slug).expect(.Count(0))?
+        } }?
+    }
+}
+
+@tag("chrome")
+test "sites > another organization cannot open a site" {
+    provide { bloodwright.ChromeTest } {
+        bloodwright.run_test("sites > another organization cannot open a site") { => try {
+            let page = owner_page()?
+            let slug = "bw-mine-${unique()?}"
+            create_site(page, slug)?
+            let site_url = page.url()?
+
+            let id = unique()?
+            let stranger = bloodwright.new_test_context()?.new_page()?
+            sign_up(stranger, "bw-stranger-$id@example.com", "Strangers $id")?
+            stranger.by_text(slug).expect(.Hidden)?
+            stranger.goto(site_url)?
+            stranger.by_role("heading").named("This page slipped through").expect(.Visible)?
+            stranger.by_text(slug).expect(.Hidden)?
+        } }?
+    }
+}

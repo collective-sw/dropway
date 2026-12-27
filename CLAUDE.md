@@ -14,7 +14,7 @@ Cloudflare Worker (hosted). [`CONTRIBUTING.md`](CONTRIBUTING.md) holds the contr
 | `services/api` | Go control-plane API; OpenAPI spec in `services/api/openapi/openapi.yaml` |
 | `services/serve`, `services/mcp` | Go content server and MCP server |
 | `cli/`, `internal/` | Go CLI and shared Go packages |
-| `apps/dashboard` | Next.js dashboard with Better Auth; Playwright specs in `e2e/` |
+| `apps/dashboard` | Next.js dashboard with Better Auth; Playwright specs in `e2e/`, Bloodwright tests in `e2e-bloodwright/` |
 | `edge/serving-worker` | Cloudflare Worker that serves hosted sites |
 | `packages/sdk`, `packages/room-runtime`, `contracts` | TypeScript packages |
 | `db/migrations/app` | goose migrations for the Go-owned `app` schema |
@@ -68,6 +68,7 @@ docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
 docker compose -f deploy/docker-compose.yml --env-file deploy/.env exec -T dashboard \
   pnpm dlx @better-auth/cli@latest migrate --yes
 pnpm --filter @dropway/dashboard test:e2e
+(cd apps/dashboard/e2e-bloodwright && bloodwright-test)    # needs Blood; see its README
 ```
 
 The dashboard is ready when `http://localhost:3000/api/auth/ok` returns 200. The API is on
